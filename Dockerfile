@@ -17,7 +17,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build backend
-FROM golang:1.23-alpine AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS backend-builder
 
 RUN apk add --no-cache git ca-certificates tzdata
 
@@ -34,7 +34,8 @@ COPY . .
 COPY --from=frontend-builder /app/web/dist ./web/dist
 
 # Build optimized binary
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="$TARGETARCH" go build \
     -ldflags="-w -s -X main.Version=$(date +%Y%m%d)" \
     -o /jfshare ./cmd/server
 
