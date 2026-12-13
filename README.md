@@ -179,7 +179,7 @@ Content-Type: application/json
 
 ### Prerequisites
 
-- Go 1.21+
+- Go 1.25.0+ (CI uses Go 1.26.x)
 - Node.js 18+
 - Docker and Docker Compose
 
