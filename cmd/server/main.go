@@ -2,10 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -23,6 +24,8 @@ import (
 )
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	cfg := config.Load()
 
 	// Validate required config
@@ -34,27 +37,39 @@ func main() {
 	}
 
 	// Initialize database
-	db, err := database.New(cfg.DatabaseDSN)
+	db, err := database.New(ctx, cfg.DatabaseDSN)
 	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
 	defer db.Close()
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Run migrations from filesystem
-	if err := db.RunMigrationsFromPath("migrations"); err != nil {
-		log.Fatalf("Failed to run migrations: %v", err)
+	if err := db.RunMigrationsFromPath(ctx, "migrations"); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		log.Fatal("Failed to run database migrations")
 	}
 
 	// Initialize Jellyfin client
 	jf := jellyfin.NewClient(cfg.JellyfinBaseURL, cfg.JellyfinAPIKey)
-	if err := jf.VerifyConnection(context.Background()); err != nil {
+	if err := jf.VerifyConnection(ctx); err != nil {
 		log.Printf("Warning: Could not verify Jellyfin connection: %v", err)
 	} else {
 		log.Printf("Successfully connected to Jellyfin at %s", cfg.JellyfinBaseURL)
 	}
 
 	// Fetch Jellyfin user ID for API calls
-	if err := jf.FetchAndSetUserID(context.Background()); err != nil {
+	if err := jf.FetchAndSetUserID(ctx); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		log.Fatalf("Failed to fetch Jellyfin user: %v", err)
 	}
 
@@ -82,7 +97,7 @@ func main() {
 		MaxAge:           300,
 	}))
 
-	// Health check
+	// Process liveness only; do not contact PostgreSQL here.
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok"}`))
@@ -143,17 +158,45 @@ func main() {
 		IdleTimeout:  120 * time.Second,
 	}
 
-	// Graceful shutdown
-	go func() {
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-		<-sigChan
-
-		log.Println("Shutting down server...")
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// Readiness is served only on a container-local listener, not on the public router.
+	ready := http.NewServeMux()
+	ready.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
+		if err := db.Probe(ctx); err != nil {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	readyServer := &http.Server{Handler: ready, ReadHeaderTimeout: time.Second}
+	readyListener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", cfg.ReadinessPort))
+	if err != nil {
+		log.Fatalf("Could not bind internal readiness listener: %v", err)
+	}
+	defer readyServer.Close()
+	publicListener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		_ = readyListener.Close()
+		log.Fatalf("Server error: %v", err)
+	}
+	go func() {
+		if err := readyServer.Serve(readyListener); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Readiness server error: %v", err)
+		}
+	}()
 
-		if err := server.Shutdown(ctx); err != nil {
+	// Graceful shutdown; the same signal context also cancels startup retries.
+	shutdown := make(chan struct{})
+	go func() {
+		defer close(shutdown)
+		<-ctx.Done()
+		stop()
+		_ = readyServer.Close()
+		log.Println("Shutting down server...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
 			log.Printf("Server shutdown error: %v", err)
 		}
 	}()
@@ -161,9 +204,10 @@ func main() {
 	log.Printf("Server starting on port %d", cfg.Port)
 	log.Printf("Public URL: %s", cfg.PublicBaseURL)
 
-	if err := server.ListenAndServe(); err != http.ErrServerClosed {
+	if err := server.Serve(publicListener); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Server error: %v", err)
 	}
+	<-shutdown
 
 	log.Println("Server stopped")
 }

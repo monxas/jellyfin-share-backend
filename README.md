@@ -223,6 +223,12 @@ docker build -t jellyfin-share .
 cd web && npm run build
 ```
 
+### Health and readiness
+
+- `GET /health` checks only that the HTTP process is alive. Keep the Docker healthcheck on this route.
+- `GET /readyz` is served only on `127.0.0.1:8081` inside the container (set `JFSHARE_READINESS_PORT` to a different port if needed). It checks PostgreSQL on demand, returns 200 when usable or 503 otherwise, and times out after one second. Keep this port private. For services that sleep on idle, check readiness locally after a normal start and avoid periodic probes.
+- On a cold start, PostgreSQL connection attempts back off for up to 30 seconds. Rejected credentials fail immediately. Migrations run once after a successful connection check, on a dedicated connection with its own 30-second timeout. SIGTERM cancels startup. The server does not retry interrupted migrations within the same process.
+
 ## Security Considerations
 
 - **Jellyfin is never exposed** - All media requests are proxied through the backend

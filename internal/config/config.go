@@ -8,6 +8,7 @@ import (
 
 type Config struct {
 	Port                    int
+	ReadinessPort           int
 	DatabaseDSN             string
 	JellyfinBaseURL         string
 	JellyfinAPIKey          string
@@ -22,6 +23,7 @@ type Config struct {
 func Load() *Config {
 	return &Config{
 		Port:                    getEnvInt("JFSHARE_PORT", 8080),
+		ReadinessPort:           getEnvInt("JFSHARE_READINESS_PORT", 8081),
 		DatabaseDSN:             getEnv("JFSHARE_DB_DSN", "postgres://jfshare:jfshare@localhost:5432/jfshare?sslmode=disable"),
 		JellyfinBaseURL:         getEnv("JFSHARE_JELLYFIN_BASE_URL", "http://localhost:8096"),
 		JellyfinAPIKey:          getEnv("JFSHARE_JELLYFIN_API_KEY", ""),
