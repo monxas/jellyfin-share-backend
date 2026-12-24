@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
+	"net/netip"
 	"strings"
 )
 
@@ -36,38 +37,63 @@ func AdminAuth(apiKey string) func(http.Handler) http.Handler {
 	}
 }
 
-// ClientIPMiddleware extracts and hashes the client IP
-func ClientIPMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clientIP := extractClientIP(r)
-		ipHash := hashIP(clientIP)
+// ClientIPMiddleware resolves the client IP, stores it with its hash in the context and
+// sets RemoteAddr so the rate limiter uses it. Forwarding headers are only read when the
+// direct peer is a private or loopback address, i.e. a local reverse proxy. header names
+// an optional single-IP header that proxy is known to overwrite (e.g. CF-Connecting-IP).
+func ClientIPMiddleware(header string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clientIP := extractClientIP(r, header)
+			r.RemoteAddr = clientIP
 
-		ctx := context.WithValue(r.Context(), ContextKeyClientIP, clientIP)
-		ctx = context.WithValue(ctx, ContextKeyIPHash, ipHash)
+			ctx := context.WithValue(r.Context(), ContextKeyClientIP, clientIP)
+			ctx = context.WithValue(ctx, ContextKeyIPHash, hashIP(clientIP))
 
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }
 
-func extractClientIP(r *http.Request) string {
-	// Check common headers for real IP behind proxies
-	if cfIP := r.Header.Get("CF-Connecting-IP"); cfIP != "" {
-		return cfIP
+// Shared address space, used by overlay networks such as Tailscale.
+var sharedAddressSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+func isLocalProxy(ip netip.Addr) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || sharedAddressSpace.Contains(ip)
+}
+
+func extractClientIP(r *http.Request, header string) string {
+	peerPort, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
+	client := peerPort.Addr().Unmap()
+	if !isLocalProxy(client) {
+		return client.String()
 	}
-	if xrip := r.Header.Get("X-Real-IP"); xrip != "" {
-		return xrip
+	if header != "" {
+		if ip, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get(header))); err == nil {
+			return ip.Unmap().String()
+		}
 	}
 
-	// Fallback to remote address
-	ip := r.RemoteAddr
-	if colonIdx := strings.LastIndex(ip, ":"); colonIdx != -1 {
-		ip = ip[:colonIdx]
+	// Each proxy appends the peer it saw, so walk from the right and stop at the first
+	// address that is not one of our proxies; anything further left is client-supplied.
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		ip, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			break
+		}
+		ip = ip.Unmap()
+		if i == len(hops)-1 || !isLocalProxy(ip) {
+			client = ip
+		}
+		if !isLocalProxy(ip) {
+			break
+		}
 	}
-	return strings.Trim(ip, "[]")
+	return client.String()
 }
 
 func hashIP(ip string) string {

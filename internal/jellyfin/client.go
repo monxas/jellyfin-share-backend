@@ -242,6 +242,11 @@ func (c *Client) AuthHeader() string {
 	return `MediaBrowser Client="jellyfin-share", Device="jfshare-backend", DeviceId="jfshare-backend", Version="1.0", Token="` + c.apiKey + `"`
 }
 
+// APIKey returns the configured key so the proxy can redact it from responses.
+func (c *Client) APIKey() string {
+	return c.apiKey
+}
+
 func (c *Client) BaseURL() string {
 	return c.baseURL
 }

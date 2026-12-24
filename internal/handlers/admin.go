@@ -219,6 +219,11 @@ func (h *AdminHandler) GetShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.ownedBy(r, id) {
+		writeError(w, http.StatusForbidden, "share belongs to another user")
+		return
+	}
+
 	share, err := h.db.GetShareByID(r.Context(), id)
 	if err != nil {
 		log.Printf("Failed to get share: %v", err)
@@ -270,11 +275,27 @@ func (h *AdminHandler) RevokeShare(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }
 
+// auditableUpdates records that a password changed, never its value.
+func auditableUpdates(req models.UpdateShareRequest) map[string]interface{} {
+	return map[string]interface{}{
+		"maxTotalPlays":        req.MaxTotalPlays,
+		"maxConcurrentViewers": req.MaxConcurrentViewers,
+		"extendMinutes":        req.ExtendMinutes,
+		"passwordChanged":      req.Password != nil && *req.Password != "",
+		"passwordRemoved":      req.RemovePassword,
+	}
+}
+
 func (h *AdminHandler) UpdateShare(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid share ID")
+		return
+	}
+
+	if !h.ownedBy(r, id) {
+		writeError(w, http.StatusForbidden, "share belongs to another user")
 		return
 	}
 
@@ -302,7 +323,7 @@ func (h *AdminHandler) UpdateShare(w http.ResponseWriter, r *http.Request) {
 
 	// Log audit event
 	h.db.LogAuditEvent(r.Context(), database.AuditEventShareUpdated, &id, nil, nil, nil, map[string]interface{}{
-		"updates": req,
+		"updates": auditableUpdates(req),
 	})
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
