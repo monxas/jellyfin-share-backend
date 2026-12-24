@@ -21,6 +21,7 @@ services:
       - JFSHARE_PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://localhost:8097}
       - JFSHARE_SESSION_HEARTBEAT_TIMEOUT_SECONDS=120
       - JFSHARE_LOG_LEVEL=info
+      - JFSHARE_CLIENT_IP_HEADER=${CLIENT_IP_HEADER:-}
     depends_on:
       postgres:
         condition: service_healthy

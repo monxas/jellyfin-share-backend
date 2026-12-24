@@ -151,34 +151,6 @@ func (db *DB) UpdateShare(ctx context.Context, id uuid.UUID, maxTotalPlays, maxC
 	return nil
 }
 
-func (db *DB) IncrementPlayCount(ctx context.Context, shareID uuid.UUID) error {
-	query := `
-		UPDATE shares
-		SET total_plays = total_plays + 1,
-		    current_concurrent_viewers = current_concurrent_viewers + 1,
-		    last_activity_at = NOW()
-		WHERE id = $1`
-
-	_, err := db.ExecContext(ctx, query, shareID)
-	if err != nil {
-		return fmt.Errorf("failed to increment play count: %w", err)
-	}
-	return nil
-}
-
-func (db *DB) DecrementConcurrentViewers(ctx context.Context, shareID uuid.UUID) error {
-	query := `
-		UPDATE shares
-		SET current_concurrent_viewers = GREATEST(current_concurrent_viewers - 1, 0)
-		WHERE id = $1`
-
-	_, err := db.ExecContext(ctx, query, shareID)
-	if err != nil {
-		return fmt.Errorf("failed to decrement concurrent viewers: %w", err)
-	}
-	return nil
-}
-
 func (db *DB) UpdateLastActivity(ctx context.Context, shareID uuid.UUID) error {
 	query := `UPDATE shares SET last_activity_at = NOW() WHERE id = $1`
 	_, err := db.ExecContext(ctx, query, shareID)

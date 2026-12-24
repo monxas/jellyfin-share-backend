@@ -10,23 +10,50 @@ import (
 	"github.com/jellyfin-share/jellyfin-share-backend/internal/models"
 )
 
-func (db *DB) CreateSession(ctx context.Context, session *models.ShareSession) error {
-	query := `
+// StartPlay counts a play and creates its session in one transaction. It returns false
+// if the share is expired, revoked or at one of its limits.
+func (db *DB) StartPlay(ctx context.Context, session *models.ShareSession) (bool, error) {
+	tx, err := db.BeginTxx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("failed to begin playback: %w", err)
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE shares
+		SET total_plays = total_plays + 1,
+		    current_concurrent_viewers = current_concurrent_viewers + 1,
+		    last_activity_at = NOW()
+		WHERE id = $1
+		  AND revoked_at IS NULL
+		  AND (expires_at IS NULL OR expires_at > NOW())
+		  AND (max_total_plays IS NULL OR total_plays < max_total_plays)
+		  AND (max_concurrent_viewers IS NULL OR current_concurrent_viewers < max_concurrent_viewers)`,
+		session.ShareID)
+	if err != nil {
+		return false, fmt.Errorf("failed to count play: %w", err)
+	}
+	if rows, err := result.RowsAffected(); err != nil || rows == 0 {
+		return false, err
+	}
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO share_sessions (
 			id, share_id, session_token, client_ip_hash, user_agent, started_at, last_heartbeat_at,
 			jellyfin_item_id, audio_stream_index, subtitle_stream_index
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`
-
-	_, err := db.ExecContext(ctx, query,
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		session.ID, session.ShareID, session.SessionToken,
 		session.ClientIPHash, session.UserAgent,
 		session.StartedAt, session.LastHeartbeatAt,
 		session.JellyfinItemID, session.AudioStreamIndex, session.SubtitleStreamIndex,
 	)
 	if err != nil {
-		return fmt.Errorf("failed to create session: %w", err)
+		return false, fmt.Errorf("failed to create session: %w", err)
 	}
-	return nil
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("failed to commit playback: %w", err)
+	}
+	return true, nil
 }
 
 func (db *DB) GetSessionByToken(ctx context.Context, token string) (*models.ShareSession, error) {
@@ -104,11 +131,18 @@ func (db *DB) UpdateSessionHeartbeat(ctx context.Context, sessionID uuid.UUID, p
 	return nil
 }
 
+// FinishSession ends a session and releases its viewer slot, once.
 func (db *DB) FinishSession(ctx context.Context, sessionID uuid.UUID, reason models.TerminationReason) error {
 	query := `
-		UPDATE share_sessions
-		SET finished_at = NOW(), terminated_reason = $2
-		WHERE id = $1 AND finished_at IS NULL`
+		WITH finished AS (
+			UPDATE share_sessions
+			SET finished_at = NOW(), terminated_reason = $2
+			WHERE id = $1 AND finished_at IS NULL
+			RETURNING share_id
+		)
+		UPDATE shares
+		SET current_concurrent_viewers = GREATEST(current_concurrent_viewers - 1, 0)
+		WHERE id = (SELECT share_id FROM finished)`
 
 	_, err := db.ExecContext(ctx, query, sessionID, string(reason))
 	if err != nil {
@@ -174,6 +208,16 @@ func (db *DB) CleanupOldSessions(ctx context.Context, olderThan time.Duration) (
 }
 
 func (db *DB) ReconcileConcurrentViewers(ctx context.Context, shareID uuid.UUID, heartbeatTimeout time.Duration) error {
+	// Lock the share first: a concurrent StartPlay must be visible to the count below.
+	tx, err := db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin reconciliation: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM shares WHERE id = $1 FOR UPDATE`, shareID); err != nil {
+		return fmt.Errorf("failed to lock share: %w", err)
+	}
+
 	// Count actual active sessions and update the share's concurrent viewer count
 	cutoff := time.Now().Add(-heartbeatTimeout)
 	query := `
@@ -186,9 +230,8 @@ func (db *DB) ReconcileConcurrentViewers(ctx context.Context, shareID uuid.UUID,
 		)
 		WHERE id = $1`
 
-	_, err := db.ExecContext(ctx, query, shareID, cutoff)
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, query, shareID, cutoff); err != nil {
 		return fmt.Errorf("failed to reconcile concurrent viewers: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }

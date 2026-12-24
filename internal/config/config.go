@@ -18,6 +18,7 @@ type Config struct {
 	LogLevel                string
 	RateLimitRequests       int
 	RateLimitWindow         time.Duration
+	ClientIPHeader          string
 }
 
 func Load() *Config {
@@ -33,6 +34,7 @@ func Load() *Config {
 		LogLevel:                getEnv("JFSHARE_LOG_LEVEL", "info"),
 		RateLimitRequests:       getEnvInt("JFSHARE_RATE_LIMIT_REQUESTS", 100),
 		RateLimitWindow:         time.Duration(getEnvInt("JFSHARE_RATE_LIMIT_WINDOW_SECONDS", 60)) * time.Second,
+		ClientIPHeader:          getEnv("JFSHARE_CLIENT_IP_HEADER", ""),
 	}
 }
 

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"io"
 	"log"
 	"net/http"
@@ -64,7 +65,6 @@ func (p *StreamProxy) ServeStream(w http.ResponseWriter, r *http.Request) {
 	// Check if session is still active (heartbeat)
 	if !session.IsActive(p.cfg.SessionHeartbeatTimeout) {
 		p.db.FinishSession(r.Context(), sessionID, models.TerminationReasonTimeout)
-		p.db.DecrementConcurrentViewers(r.Context(), session.ShareID)
 		http.Error(w, "session timed out", http.StatusForbidden)
 		return
 	}
@@ -104,7 +104,7 @@ func (p *StreamProxy) ServeStream(w http.ResponseWriter, r *http.Request) {
 	jellyfinURL := p.buildJellyfinStreamURL(itemID, path, r.URL.RawQuery, session)
 
 	// Proxy the request
-	p.proxyRequest(w, r, jellyfinURL)
+	p.proxyRequest(w, r, jellyfinURL, strings.HasSuffix(path, ".m3u8"))
 }
 
 // The path and item ID are spliced into a Jellyfin URL that carries admin
@@ -122,22 +122,16 @@ func validItemID(id string) bool { return itemIDRe.MatchString(id) }
 func (p *StreamProxy) buildJellyfinStreamURL(itemID, path, query string, session *models.ShareSession) string {
 	baseURL := p.jf.BaseURL()
 
-	// Auth goes in the Authorization header (set in proxyRequest); strip any
-	// api_key echoed back from Jellyfin-generated manifests so it never
-	// reaches viewers.
-	params, _ := url.ParseQuery(query)
-	params.Del("api_key")
-	// Pin the source to the same item as the path. Jellyfin honours MediaSourceId over
-	// the path, so leaving a viewer-supplied value here would re-open the hole that
-	// taking itemID from the session closes. itemId is Jellyfin-irrelevant; drop it.
-	params.Del("itemId")
+	// Auth goes in the Authorization header (set in proxyRequest). Everything that
+	// decides what is served comes from the session; the viewer's query only keeps the
+	// parameters Jellyfin itself writes into its playlists.
+	params := filterPlaylistParams(query)
+	params.Set("DeviceId", "jfshare-backend")
 	params.Set("MediaSourceId", itemID)
+	// Jellyfin embeds the caller's API key in the URLs of these optional playlists.
+	params.Set("EnableTrickplay", "false")
+	params.Set("EnableSubtitlesInManifest", "false")
 
-	// Track selection comes from the session too, for the same reason as itemID.
-	// Drop whatever the viewer sent before applying the validated choice.
-	params.Del("AudioStreamIndex")
-	params.Del("SubtitleStreamIndex")
-	params.Del("SubtitleMethod")
 	if session != nil {
 		if session.AudioStreamIndex.Valid {
 			params.Set("AudioStreamIndex", strconv.FormatInt(session.AudioStreamIndex.Int64, 10))
@@ -154,7 +148,6 @@ func (p *StreamProxy) buildJellyfinStreamURL(itemID, path, query string, session
 	if strings.HasSuffix(path, ".m3u8") {
 		// HLS manifest
 		if path == "master.m3u8" {
-			params.Set("DeviceId", "jfshare-backend")
 			return baseURL + "/Videos/" + itemID + "/master.m3u8?" + params.Encode()
 		}
 		// Sub-playlist
@@ -170,11 +163,52 @@ func (p *StreamProxy) buildJellyfinStreamURL(itemID, path, query string, session
 
 	// Generic video stream
 	params.Set("Static", "true")
-	params.Set("mediaSourceId", itemID)
 	return baseURL + "/Videos/" + itemID + "/stream?" + params.Encode()
 }
 
-func (p *StreamProxy) proxyRequest(w http.ResponseWriter, r *http.Request, targetURL string) {
+// playlistParams are the query parameters Jellyfin adds to the URLs in its HLS
+// playlists, keyed by lower-case name because Jellyfin matches them case-insensitively.
+// PlaySessionId is left out on purpose: it makes Jellyfin serve the media of whichever
+// transcode has that id instead of MediaSourceId.
+var playlistParams = map[string]string{
+	"runtimeticks":             "runtimeTicks",
+	"actualsegmentlengthticks": "actualSegmentLengthTicks",
+	"videocodec":               "VideoCodec",
+	"audiocodec":               "AudioCodec",
+	"videobitrate":             "VideoBitrate",
+	"segmentcontainer":         "SegmentContainer",
+	"transcodereasons":         "TranscodeReasons",
+	"allowvideostreamcopy":     "AllowVideoStreamCopy",
+	"h264-profile":             "h264-profile",
+	"hevc-profile":             "hevc-profile",
+	"av1-profile":              "av1-profile",
+}
+
+func filterPlaylistParams(query string) url.Values {
+	in, _ := url.ParseQuery(query)
+	out := url.Values{}
+	for name, values := range in {
+		if canonical, ok := playlistParams[strings.ToLower(name)]; ok && len(values) > 0 {
+			out.Set(canonical, values[0])
+		}
+	}
+	return out
+}
+
+const maxPlaylistBytes = 16 << 20
+
+var apiKeyParamRe = regexp.MustCompile(`(?i)(api_?key=)[^&"'\s]*`)
+
+// redactPlaylist removes credentials from a playlist before it reaches a viewer.
+func redactPlaylist(body []byte, apiKey string) []byte {
+	body = apiKeyParamRe.ReplaceAll(body, []byte("$1"))
+	if apiKey != "" {
+		body = bytes.ReplaceAll(body, []byte(apiKey), nil)
+	}
+	return body
+}
+
+func (p *StreamProxy) proxyRequest(w http.ResponseWriter, r *http.Request, targetURL string, playlist bool) {
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, nil)
 	if err != nil {
 		log.Printf("Failed to create proxy request: %v", err)
@@ -184,7 +218,7 @@ func (p *StreamProxy) proxyRequest(w http.ResponseWriter, r *http.Request, targe
 	req.Header.Set("Authorization", p.jf.AuthHeader())
 
 	// Copy relevant headers
-	if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
+	if rangeHeader := r.Header.Get("Range"); rangeHeader != "" && !playlist {
 		req.Header.Set("Range", rangeHeader)
 	}
 	if acceptHeader := r.Header.Get("Accept"); acceptHeader != "" {
@@ -198,6 +232,19 @@ func (p *StreamProxy) proxyRequest(w http.ResponseWriter, r *http.Request, targe
 		return
 	}
 	defer resp.Body.Close()
+
+	var body io.Reader = resp.Body
+	if playlist {
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxPlaylistBytes+1))
+		if err != nil || len(data) > maxPlaylistBytes {
+			log.Printf("Failed to read playlist from Jellyfin: %d bytes, %v", len(data), err)
+			http.Error(w, "proxy error", http.StatusBadGateway)
+			return
+		}
+		data = redactPlaylist(data, p.jf.APIKey())
+		body = bytes.NewReader(data)
+		resp.Header.Set("Content-Length", strconv.Itoa(len(data)))
+	}
 
 	// Copy response headers
 	for key, values := range resp.Header {
@@ -217,7 +264,7 @@ func (p *StreamProxy) proxyRequest(w http.ResponseWriter, r *http.Request, targe
 	w.WriteHeader(resp.StatusCode)
 
 	// Stream the response
-	io.Copy(w, resp.Body)
+	io.Copy(w, body)
 }
 
 func isHopByHopHeader(header string) bool {
@@ -240,7 +287,7 @@ func (p *StreamProxy) ServeImage(w http.ResponseWriter, r *http.Request) {
 	imageType := chi.URLParam(r, "type")
 
 	share, err := p.db.GetShareByToken(r.Context(), token)
-	if err != nil || share == nil {
+	if err != nil || share == nil || !share.IsValid() {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
@@ -301,7 +348,7 @@ func (p *StreamProxy) ServeImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Enable caching for images
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	w.WriteHeader(resp.StatusCode)

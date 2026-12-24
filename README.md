@@ -90,6 +90,7 @@ Navigate to `http://localhost:8097/admin` and enter your `BACKEND_API_KEY`.
 | `JFSHARE_SESSION_HEARTBEAT_TIMEOUT_SECONDS` | Session timeout | `120` |
 | `JFSHARE_RATE_LIMIT_REQUESTS` | Rate limit requests | `100` |
 | `JFSHARE_RATE_LIMIT_WINDOW_SECONDS` | Rate limit window | `60` |
+| `JFSHARE_CLIENT_IP_HEADER` | Header holding the client IP, only if your proxy always overwrites it (e.g. `CF-Connecting-IP` behind Cloudflare). Otherwise `X-Forwarded-For` from a private-address proxy is used | - |
 
 ## API Reference
 

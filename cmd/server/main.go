@@ -87,8 +87,7 @@ func main() {
 	// Global middleware
 	r.Use(chimiddleware.Logger)
 	r.Use(chimiddleware.Recoverer)
-	r.Use(chimiddleware.RealIP)
-	r.Use(middleware.ClientIPMiddleware)
+	r.Use(middleware.ClientIPMiddleware(cfg.ClientIPHeader))
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   []string{"*"},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
@@ -116,12 +115,22 @@ func main() {
 		r.Get("/stats", adminHandler.GetStats)
 	})
 
+	// Stream proxy. Playing a video takes many requests and viewers may share an address,
+	// so it is limited per session instead of per IP.
+	r.With(httprate.Limit(600, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+		return chi.URLParam(r, "sessionId"), nil
+	}))).Get("/api/public/stream/{sessionId}/*", streamProxy.ServeStream)
+
 	// Public API (rate limited)
 	r.Route("/api/public", func(r chi.Router) {
 		r.Use(httprate.LimitByIP(cfg.RateLimitRequests, cfg.RateLimitWindow))
+		r.Use(chimiddleware.RequestSize(64 << 10))
 
 		r.Get("/shares/{token}", publicHandler.GetShareInfo)
-		r.Post("/shares/{token}/password", publicHandler.ValidatePassword)
+		// Also limited per share, so guessing from many addresses does not help.
+		r.With(httprate.Limit(10, time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
+			return chi.URLParam(r, "token"), nil
+		}))).Post("/shares/{token}/password", publicHandler.ValidatePassword)
 		r.Post("/shares/{token}/play", publicHandler.StartPlayback)
 		r.Get("/shares/{token}/episodes", publicHandler.GetShareEpisodes)
 		r.Post("/shares/{token}/episodes/{episodeId}/play", publicHandler.StartEpisodePlayback)
@@ -130,9 +139,6 @@ func main() {
 
 		// Image proxy
 		r.Get("/images/{token}/{type}", streamProxy.ServeImage)
-
-		// Stream proxy (no rate limit for streaming)
-		r.Get("/stream/{sessionId}/*", streamProxy.ServeStream)
 	})
 
 	// Serve static frontend

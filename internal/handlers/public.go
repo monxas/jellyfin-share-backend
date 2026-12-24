@@ -331,7 +331,7 @@ func (h *PublicHandler) ValidatePassword(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Set session cookie
-	h.sessions.SetSessionCookie(w, token)
+	h.sessions.SetSessionCookie(w, token, share.PasswordHash.String)
 
 	h.db.LogAuditEvent(r.Context(), database.AuditEventPasswordAttempt, &share.ID, nil, nil, &ipHash, map[string]interface{}{
 		"success": true,
@@ -360,7 +360,7 @@ func (h *PublicHandler) StartPlayback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Check password if required
-	if share.RequiresPassword() && !h.sessions.GetSessionFromCookie(r, token) {
+	if share.RequiresPassword() && !h.sessions.GetSessionFromCookie(r, token, share.PasswordHash.String) {
 		writeError(w, http.StatusUnauthorized, "password required")
 		return
 	}
@@ -422,15 +422,16 @@ func (h *PublicHandler) StartPlayback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.db.CreateSession(r.Context(), session); err != nil {
-		log.Printf("Failed to create session: %v", err)
+	// The check above gives a precise error; this one is atomic and is what enforces it.
+	started, err := h.db.StartPlay(r.Context(), session)
+	if err != nil {
+		log.Printf("Failed to start playback: %v", err)
 		writeError(w, http.StatusInternalServerError, "failed to start playback")
 		return
 	}
-
-	// Increment counters
-	if err := h.db.IncrementPlayCount(r.Context(), share.ID); err != nil {
-		log.Printf("Failed to increment play count: %v", err)
+	if !started {
+		writeError(w, http.StatusForbidden, "playback limit reached")
+		return
 	}
 
 	// Log audit event
@@ -481,7 +482,6 @@ func (h *PublicHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 			status = "expired"
 		}
 		h.db.FinishSession(r.Context(), sessionID, reason)
-		h.db.DecrementConcurrentViewers(r.Context(), session.ShareID)
 
 		writeJSON(w, http.StatusOK, models.HeartbeatResponse{
 			Status:  status,
@@ -524,10 +524,6 @@ func (h *PublicHandler) FinishPlayback(w http.ResponseWriter, r *http.Request) {
 	if !session.FinishedAt.Valid {
 		if err := h.db.FinishSession(r.Context(), sessionID, models.TerminationReasonNormal); err != nil {
 			log.Printf("Failed to finish session: %v", err)
-		}
-
-		if err := h.db.DecrementConcurrentViewers(r.Context(), session.ShareID); err != nil {
-			log.Printf("Failed to decrement concurrent viewers: %v", err)
 		}
 
 		// Log audit event
@@ -582,7 +578,7 @@ func (h *PublicHandler) GetShareEpisodes(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Check password if required
-	if share.RequiresPassword() && !h.sessions.GetSessionFromCookie(r, token) {
+	if share.RequiresPassword() && !h.sessions.GetSessionFromCookie(r, token, share.PasswordHash.String) {
 		writeError(w, http.StatusUnauthorized, "password required")
 		return
 	}
@@ -639,7 +635,7 @@ func (h *PublicHandler) StartEpisodePlayback(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Check password if required
-	if share.RequiresPassword() && !h.sessions.GetSessionFromCookie(r, token) {
+	if share.RequiresPassword() && !h.sessions.GetSessionFromCookie(r, token, share.PasswordHash.String) {
 		writeError(w, http.StatusUnauthorized, "password required")
 		return
 	}
@@ -724,15 +720,16 @@ func (h *PublicHandler) StartEpisodePlayback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if err := h.db.CreateSession(r.Context(), session); err != nil {
-		log.Printf("Failed to create session: %v", err)
+	// The check above gives a precise error; this one is atomic and is what enforces it.
+	started, err := h.db.StartPlay(r.Context(), session)
+	if err != nil {
+		log.Printf("Failed to start playback: %v", err)
 		writeError(w, http.StatusInternalServerError, "failed to start playback")
 		return
 	}
-
-	// Increment counters
-	if err := h.db.IncrementPlayCount(r.Context(), share.ID); err != nil {
-		log.Printf("Failed to increment play count: %v", err)
+	if !started {
+		writeError(w, http.StatusForbidden, "playback limit reached")
+		return
 	}
 
 	// Log audit event
