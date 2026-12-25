@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"database/sql"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jellyfin-share/jellyfin-share-backend/internal/jellyfin"
+	"github.com/jellyfin-share/jellyfin-share-backend/internal/models"
 )
 
 const testItem = "0123456789abcdef0123456789abcdef"
@@ -72,5 +74,40 @@ func TestPlaylistCredentialsAreRedacted(t *testing.T) {
 	}
 	if got := w.Header().Get("Content-Length"); got != "" && got != strconv.Itoa(len(body)) {
 		t.Errorf("Content-Length %s for %d bytes", got, len(body))
+	}
+}
+
+func TestHEVCSessionSetsSegmentContainerMP4OnPlaylist(t *testing.T) {
+	p := &StreamProxy{jf: jellyfin.NewClient("http://jf", "secret")}
+
+	for _, codec := range []string{"hevc", "HEVC", "h265"} {
+		sess := &models.ShareSession{VideoCodec: sql.NullString{String: codec, Valid: true}}
+		for _, path := range []string{"master.m3u8", "main.m3u8"} {
+			u, err := url.Parse(p.buildJellyfinStreamURL(testItem, path, "", sess))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := u.Query().Get("SegmentContainer"); got != "mp4" {
+				t.Errorf("codec=%s path=%s: SegmentContainer = %q, want %q", codec, path, got, "mp4")
+			}
+		}
+		// Segment URLs should not have SegmentContainer injected unilaterally
+		u, err := url.Parse(p.buildJellyfinStreamURL(testItem, "hls1/main/0.ts", "", sess))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Query().Get("SegmentContainer"); got != "" {
+			t.Errorf("codec=%s segment: SegmentContainer = %q, want empty", codec, got)
+		}
+	}
+
+	// Non-HEVC sessions should not force SegmentContainer=mp4
+	h264 := &models.ShareSession{VideoCodec: sql.NullString{String: "h264", Valid: true}}
+	u, err := url.Parse(p.buildJellyfinStreamURL(testItem, "master.m3u8", "", h264))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.Query().Get("SegmentContainer"); got != "" {
+		t.Errorf("h264 master.m3u8: SegmentContainer = %q, want empty", got)
 	}
 }

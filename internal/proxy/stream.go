@@ -119,6 +119,15 @@ func validStreamPath(path string) bool { return streamPathRe.MatchString(path) }
 
 func validItemID(id string) bool { return itemIDRe.MatchString(id) }
 
+func isHEVCCodec(codec string) bool {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "hevc", "h265":
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *StreamProxy) buildJellyfinStreamURL(itemID, path, query string, session *models.ShareSession) string {
 	baseURL := p.jf.BaseURL()
 
@@ -146,6 +155,11 @@ func (p *StreamProxy) buildJellyfinStreamURL(itemID, path, query string, session
 
 	// Handle different path types
 	if strings.HasSuffix(path, ".m3u8") {
+		// Apple's HLS specification requires fragmented MP4 (fMP4) for HEVC streams;
+		// MPEG-TS causes audio-only black-screen playback on iOS/WebKit.
+		if session != nil && session.VideoCodec.Valid && isHEVCCodec(session.VideoCodec.String) {
+			params.Set("SegmentContainer", "mp4")
+		}
 		// HLS manifest
 		if path == "master.m3u8" {
 			return baseURL + "/Videos/" + itemID + "/master.m3u8?" + params.Encode()

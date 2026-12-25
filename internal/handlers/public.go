@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -271,18 +272,39 @@ func resolveTrackSelection(raw string, audio []models.AudioTrack, subs []models.
 // pinTrackSelection validates the requested audio/subtitle indices for itemID and
 // writes them onto the session. Returns false if the viewer asked for a track the
 // item does not have.
+func extractVideoCodec(item *jellyfin.ItemInfo) string {
+	if item == nil {
+		return ""
+	}
+	for _, ms := range item.MediaSources {
+		for _, stream := range ms.MediaStreams {
+			if stream.Type == "Video" && stream.Codec != "" {
+				return strings.ToLower(stream.Codec)
+			}
+		}
+	}
+	return ""
+}
+
 func (h *PublicHandler) pinTrackSelection(r *http.Request, session *models.ShareSession, itemType, itemID string) bool {
 	wantAudio := r.URL.Query().Get("audioStreamIndex")
 	wantSubs := r.URL.Query().Get("subtitleStreamIndex")
+
+	item, err := h.jf.GetItem(r.Context(), itemID)
+	if err != nil {
+		log.Printf("Failed to fetch item %s for session metadata: %v", itemID, err)
+		// Only fail playback if the caller explicitly asked to validate track indices.
+		return wantAudio == "" && wantSubs == ""
+	}
+
+	if codec := extractVideoCodec(item); codec != "" {
+		session.VideoCodec = sql.NullString{String: codec, Valid: true}
+	}
+
 	if wantAudio == "" && wantSubs == "" {
 		return true
 	}
 
-	item, err := h.jf.GetItem(r.Context(), itemID)
-	if err != nil {
-		log.Printf("Failed to fetch item %s for track selection: %v", itemID, err)
-		return false
-	}
 	audio, subs := h.tracksForItem(r.Context(), item, itemType, itemID)
 
 	a, ok := resolveTrackSelection(wantAudio, audio, subs, true)
