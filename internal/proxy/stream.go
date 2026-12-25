@@ -79,7 +79,7 @@ func (p *StreamProxy) ServeStream(w http.ResponseWriter, r *http.Request) {
 	// Get the path after the session ID
 	path := chi.URLParam(r, "*")
 	if path == "" {
-		path = "master.m3u8"
+		path = "main.m3u8"
 	}
 	if !validStreamPath(path) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
@@ -146,11 +146,7 @@ func (p *StreamProxy) buildJellyfinStreamURL(itemID, path, query string, session
 
 	// Handle different path types
 	if strings.HasSuffix(path, ".m3u8") {
-		// HLS manifest
-		if path == "master.m3u8" {
-			return baseURL + "/Videos/" + itemID + "/master.m3u8?" + params.Encode()
-		}
-		// Sub-playlist
+		// HLS manifest or sub-playlist
 		return baseURL + "/Videos/" + itemID + "/" + path + "?" + params.Encode()
 	}
 
@@ -178,7 +174,6 @@ var playlistParams = map[string]string{
 	"videobitrate":             "VideoBitrate",
 	"segmentcontainer":         "SegmentContainer",
 	"transcodereasons":         "TranscodeReasons",
-	"allowvideostreamcopy":     "AllowVideoStreamCopy",
 	"h264-profile":             "h264-profile",
 	"hevc-profile":             "hevc-profile",
 	"av1-profile":              "av1-profile",

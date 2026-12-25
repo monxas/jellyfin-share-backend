@@ -17,7 +17,7 @@ const testItem = "0123456789abcdef0123456789abcdef"
 func TestStreamURLIgnoresViewerSelection(t *testing.T) {
 	p := &StreamProxy{jf: jellyfin.NewClient("http://jf", "secret")}
 	query := "MEDIASOURCEID=other&subtitleMethod=Hls&enableTrickplay=true&ENABLESUBTITLESINMANIFEST=true" +
-		"&api_key=x&ApiKey=x&audiostreamindex=9&params=x&PlaySessionId=x&RUNTIMETICKS=5&hevc-profile=main"
+		"&api_key=x&ApiKey=x&audiostreamindex=9&params=x&PlaySessionId=x&AllowVideoStreamCopy=true&RUNTIMETICKS=5&hevc-profile=main"
 	for _, path := range []string{"master.m3u8", "main.m3u8", "hls1/main/0.ts", "stream"} {
 		u, err := url.Parse(p.buildJellyfinStreamURL(testItem, path, query, nil))
 		if err != nil {
@@ -38,7 +38,7 @@ func TestStreamURLIgnoresViewerSelection(t *testing.T) {
 				t.Errorf("%s: %s = %q, want %q", path, k, got[k], v)
 			}
 		}
-		for _, k := range []string{"subtitlemethod", "api_key", "apikey", "audiostreamindex", "params", "playsessionid"} {
+		for _, k := range []string{"subtitlemethod", "api_key", "apikey", "audiostreamindex", "params", "playsessionid", "allowvideostreamcopy"} {
 			if _, ok := got[k]; ok {
 				t.Errorf("%s: viewer parameter %s was forwarded", path, k)
 			}
