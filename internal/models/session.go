@@ -31,10 +31,12 @@ type ShareSession struct {
 	// JellyfinItemID pins what this session may stream. The stream proxy uses it
 	// instead of trusting an item id from the viewer's query string.
 	JellyfinItemID    sql.NullString    `db:"jellyfin_item_id" json:"-"`
-	// Audio/subtitle selection, validated once at play time and pinned here for the
-	// same reason as JellyfinItemID: the proxy must not read it from the request.
-	AudioStreamIndex    sql.NullInt64 `db:"audio_stream_index" json:"-"`
-	SubtitleStreamIndex sql.NullInt64 `db:"subtitle_stream_index" json:"-"`
+	// Audio/subtitle selection and primary video codec, validated once at play time
+	// and pinned here for the same reason as JellyfinItemID: the proxy must not read
+	// them from the viewer's request.
+	AudioStreamIndex    sql.NullInt64  `db:"audio_stream_index" json:"-"`
+	SubtitleStreamIndex sql.NullInt64  `db:"subtitle_stream_index" json:"-"`
+	VideoCodec          sql.NullString `db:"video_codec" json:"-"`
 }
 
 func (s *ShareSession) IsActive(heartbeatTimeout time.Duration) bool {

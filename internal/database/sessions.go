@@ -40,12 +40,12 @@ func (db *DB) StartPlay(ctx context.Context, session *models.ShareSession) (bool
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO share_sessions (
 			id, share_id, session_token, client_ip_hash, user_agent, started_at, last_heartbeat_at,
-			jellyfin_item_id, audio_stream_index, subtitle_stream_index
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			jellyfin_item_id, audio_stream_index, subtitle_stream_index, video_codec
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 		session.ID, session.ShareID, session.SessionToken,
 		session.ClientIPHash, session.UserAgent,
 		session.StartedAt, session.LastHeartbeatAt,
-		session.JellyfinItemID, session.AudioStreamIndex, session.SubtitleStreamIndex,
+		session.JellyfinItemID, session.AudioStreamIndex, session.SubtitleStreamIndex, session.VideoCodec,
 	)
 	if err != nil {
 		return false, fmt.Errorf("failed to create session: %w", err)
