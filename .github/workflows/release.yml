@@ -43,6 +43,7 @@ jobs:
             type=raw,value=latest
 
       - name: Build and push Docker image
+        id: image
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: .
@@ -58,10 +59,8 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            ## Docker Image
-
             ```bash
-            docker pull ghcr.io/${{ github.repository }}:${{ steps.meta.outputs.version }}
+            docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}@${{ steps.image.outputs.digest }}
             ```
 
-            See [README](https://github.com/${{ github.repository }}#quick-start) for setup instructions.
+            Built from `${{ github.sha }}`. See [README](https://github.com/${{ github.repository }}#quick-start) for setup instructions.
